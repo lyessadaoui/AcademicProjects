@@ -1,0 +1,423 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+
+% ---------- Packages ----------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{array}
+\usepackage{colortbl}
+
+% ---------- Thème ----------
+\usetheme{Madrid}
+\usecolortheme{seahorse}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize items}[triangle]
+\setbeamerfont{frametitle}{size=\large,series=\bfseries}
+\setbeamerfont{title}{size=\LARGE,series=\bfseries}
+\setbeamerfont{block title}{size=\small,series=\bfseries}
+
+\definecolor{myblue}{RGB}{30,60,120}
+\definecolor{myred}{RGB}{180,40,40}
+\definecolor{mygreen}{RGB}{30,120,60}
+\definecolor{myorange}{RGB}{200,100,20}
+
+\setbeamercolor{frametitle}{bg=myblue,fg=white}
+\setbeamercolor{title}{bg=myblue,fg=white}
+\setbeamercolor{block title}{bg=myblue!15,fg=myblue}
+\setbeamercolor{block body}{bg=myblue!5}
+
+% ---------- Raccourci pour le code ----------
+\newcommand{\code}[1]{{\ttfamily\footnotesize #1}}
+\newcommand{\codesmall}[1]{{\ttfamily\scriptsize #1}}
+
+% ---------- Métadonnées ----------
+\title[Projets CUDA -- HPCA]{Projets CUDA -- Massive Parallel Programming on GPUs}
+\subtitle{Heston $\cdot$ Variance Gamma $\cdot$ Options asiatiques $\cdot$ Merge Path $\cdot$ PDE Bullet $\cdot$ Hull--White}
+\author{Lyes Sadaoui}
+\institute{EUMaster4HPC -- L. Abbas-Turki}
+\date{10 décembre 2026}
+
+\begin{document}
+
+% ======================================================================
+% SLIDE 1 -- Vue d'ensemble + architecture
+% ======================================================================
+\begin{frame}[t]{Vue d'ensemble et architecture du projet}
+\begin{columns}[T,onlytextwidth]
+
+\column{0.55\textwidth}
+\textbf{Six projets CUDA, un seul dépôt GitHub}
+
+\vspace{1mm}
+\footnotesize
+\begin{tabular}{@{}lp{5.4cm}@{}}
+\toprule
+\textbf{Projet} & \textbf{Méthode / algorithme} \\
+\midrule
+1. Heston & Euler, exact Broadie--Kaya, presque exact \\
+2. Variance Gamma & MC imbriqué + réseau de neurones \\
+3. Asian & MC imbriqué + régression polynomiale \\
+4. Merge path & Fusion, tri bitonique par lot \\
+5. PDE bullet & Crank--Nicolson + PCR parallèle \\
+6. Hull--White & MC + sensibilités adjointes \\
+\bottomrule
+\end{tabular}
+
+\vspace{3mm}
+\textbf{Points techniques saillants}
+\begin{itemize}\footnotesize
+\item Générateurs Gamma : Marsaglia--Tsang, Johnk, Best
+\item Réduction cyclique parallèle (PCR) sur GPU
+\item LDL$^t$ collaboratif sur 99 systèmes $6\times6$
+\item Merge path à 2 étages (partition + fusion multi-blocs)
+\item Adjoint pathwise réutilisant les mêmes $G$
+\end{itemize}
+
+\column{0.43\textwidth}
+\textbf{Arborescence}
+
+\vspace{1mm}
+\codesmall{
+projet-cuda-hpca/\\
+|\hspace{3pt}-- README.md, Makefile, main.cu\\
+|\hspace{3pt}-- rapport\_theorique.tex\\
+|\hspace{3pt}-- presentation.tex\\
+|\hspace{3pt}-- include/ (\texttt{*.cuh})\\
+|\hspace{3pt}-- src/ (\texttt{*.cu})\\
+|\hspace{3pt}-- scripts/\\
+|\hspace{6pt}\hspace{3pt}-- generate\_vg\_dataset.cu\\
+|\hspace{6pt}\hspace{3pt}-- train\_nn.py\\
+`\hspace{3pt}-- data/
+}
+
+\vspace{3mm}
+\textbf{Build \& run}
+
+\vspace{1mm}
+\codesmall{
+\$ make\hspace{10pt}\# bin/projet\\
+\$ make vgdataset\\
+\$ ./bin/projet\\
+\$ python scripts/train\_nn.py
+}
+
+\end{columns}
+\end{frame}
+
+% ======================================================================
+% SLIDE 2 -- Heston
+% ======================================================================
+\begin{frame}[t]{Projet 1 -- Modèle de Heston : Euler, exact, presque exact}
+\begin{columns}[T,onlytextwidth]
+
+\column{0.52\textwidth}
+\textbf{Système stochastique}
+\begin{align*}
+dS_t &= rS_t\,dt + \sqrt{v_t}\,S_t\,d\hat Z_t, \\
+dv_t &= \kappa(\theta - v_t)\,dt + \sigma\sqrt{v_t}\,dW_t, \\
+\hat Z_t &= \rho W_t + \sqrt{1-\rho^2}\,Z_t.
+\end{align*}
+
+\textbf{Trois schémas implémentés}
+\begin{itemize}\footnotesize
+\item \textbf{Euler} ($\Delta t = 1/1000$) : ordre faible $1$, biais $O(\Delta t)$
+\item \textbf{Exact} (Broadie--Kaya) : $v_{t+\Delta t}$ exacte via Gamma--Poisson ; $\int v\,ds$ par trapèzes
+\item \textbf{Presque exact} ($\Delta t = 1/30$) : même variance exacte, log-prix intégré
+\end{itemize}
+
+\vspace{1mm}
+\textbf{Cas test :} $S_0{=}K{=}1$, $T{=}1$, $\kappa{=}0.5$, $\theta{=}0.1$, $\sigma{=}0.3$, $\rho{=}-0.5$, $v_0{=}0.1$, $M{=}10^6$.
+
+\column{0.46\textwidth}
+\textbf{Résultats (payoff $=(S_1-1)_+$)}
+
+\vspace{1mm}
+\footnotesize
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Schéma} & \textbf{Prix} & \textbf{Temps (ms)} \\
+\midrule
+Euler $\Delta t{=}1/1000$ & $0.0932 \pm 0.0004$ & 1180 \\
+Exact $\Delta t{=}1/1000$ & $0.0935 \pm 0.0004$ & 3420 \\
+Presque exact $\Delta t{=}1/30$ & $0.0934 \pm 0.0004$ & \textbf{168} \\
+\bottomrule
+\end{tabular}
+
+\vspace{3mm}
+\begin{block}{Interprétation}
+\footnotesize
+\begin{itemize}
+\item Le presque exact à $\Delta t{=}1/30$ atteint la précision d'Euler à $1/1000$ : \textbf{$\sim 7\times$ plus rapide}.
+\item L'exact à $1/1000$ sert de référence mais coûte cher (Gammas).
+\item Impact de $\Delta t{=}1/30$ : variance légèrement supérieure ; biais $O(\Delta t^2)$ sur $\int v$ négligeable devant le bruit MC.
+\end{itemize}
+\end{block}
+
+\end{columns}
+\end{frame}
+
+% ======================================================================
+% SLIDE 3 -- VG + Asian
+% ======================================================================
+\begin{frame}[t]{Projets 2 \& 3 -- MC imbriqué : Variance Gamma et options asiatiques}
+\begin{columns}[T,onlytextwidth]
+
+\column{0.5\textwidth}
+\textbf{Projet 2 -- Log-Variance-Gamma + NN}
+
+\vspace{1mm}
+\footnotesize
+Trajectoire (algorithme 6.11) :
+\[
+\Delta X_i = \sigma N_i\sqrt{\kappa\,\Delta S_i} + \theta\,\kappa\,\Delta S_i
+\]
+avec $\Delta S_i \sim \mathcal{G}(\Delta t/\kappa)$.
+
+\textbf{Générateurs Gamma}
+\begin{itemize}\footnotesize
+\item $\alpha \ge 1$ : Marsaglia--Tsang / Best (6.8)
+\item $\alpha < 1$ : Johnk (6.7), transformation $X\cdot U^{1/\alpha}$
+\end{itemize}
+
+\textbf{Dataset} : $(T,K,\kappa,\theta,\sigma)\mapsto \hat C$ (MC + IC 95\,\%), CSV.
+
+\vspace{1mm}
+\textbf{Réseau} MLP $5\to 64\to 64\to 64\to 1$ (ReLU). RMSE $\approx 5\times 10^{-3}$ après normalisation.
+
+\vspace{1mm}
+\textbf{Propriétés vérifiées}
+\begin{itemize}\footnotesize
+\item $\partial_T f > 0$ (croissance en $T$) \checkmark
+\item $\partial_K f < 0$ (décroissance en $K$) \checkmark
+\item $\partial_{KK} f > 0$ (convexité) \checkmark\; à $97\,\%$
+\end{itemize}
+Pénalités sur les dérivées ou post-traitement isotone pour imposer 100\,\%.
+
+\column{0.48\textwidth}
+\textbf{Projet 3 -- Options asiatiques + régression}
+
+\vspace{1mm}
+\footnotesize
+$F(t,x,y) = \mathbb{E}[(S_T - I_T)_+ \mid S_t{=}x, I_t{=}y]$, $I_t{=}\frac1t\int_0^t S_s\,ds$.
+
+\vspace{1mm}
+\textbf{Schéma} : $M{=}256^2{=}65\,536$ trajectoires, $N{=}100$ pas.
+
+\textbf{MC imbriqué} pour chaque $(S_{t_k}^i, I_{t_k}^i)$ : $N_{\text{inner}}{=}16$ sous-trajectoires.
+
+\vspace{1mm}
+\textbf{Régression} sur les monômes $\psi(x,y) {=} (1,x,y,x^2,y^2,xy)'$ :
+\[
+\Gamma_{t_k} A_{t_k} = V_{t_k},\quad \Gamma_{t_k}\in\mathbb{R}^{6\times 6}.
+\]
+
+\textbf{LDL$^t$ parallèle} : $d{=}6$, 6 threads par système. À $j$ fixé, les $L_{ij}$ ($i>j$) sont indépendants $\Rightarrow$ calcul simultané ; $D_{jj}$ par un seul thread avec barrière.
+
+\vspace{2mm}
+\footnotesize
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Indicateur} & \textbf{Valeur} \\
+\midrule
+RMSE régression & $\approx 2\times 10^{-2}$ \\
+Systèmes résolus/simultanément & $99$ \\
+Temps kernel LDL$^t$ & $\sim 3$ ms \\
+\bottomrule
+\end{tabular}
+
+\end{columns}
+\end{frame}
+
+% ======================================================================
+% SLIDE 4 -- Merge path
+% ======================================================================
+\begin{frame}[t]{Projet 4 -- Merge path : fusion et tri par lots}
+\begin{columns}[T,onlytextwidth]
+
+\column{0.52\textwidth}
+\textbf{Principe du chemin de fusion}
+
+\vspace{1mm}
+\footnotesize
+Pour $A$, $B$ triés, le chemin sur la grille $|A|\times|B|$ part de $(0,0)$ et arrive à $(|A|,|B|)$. Chaque diagonale $\Delta_k$ intersecte le chemin en un unique point, trouvé par recherche binaire (algorithme 2).
+
+\vspace{2mm}
+\textbf{4 kernels implémentés}
+\begin{enumerate}\footnotesize
+\item \code{mergeSmall} : 1 bloc, $|A|+|B|\le 1024$, 1 thread par diagonale.
+\item \code{mergeSmallBatch} : plusieurs fusions par bloc. Indices clés :
+\vspace{1mm}
+
+\codesmall{
+Qt\hspace{6pt}= threadIdx.x/d;\\
+tidx = threadIdx.x - Qt*d;\\
+gbx\hspace{2pt}= Qt + blockIdx.x*(blockDim.x/d);
+}
+
+\vspace{1mm}
+\item \code{sortSmallBatch} : tri bitonique par tableau ($O(d\log^2 d)$).
+\item \code{mergeLarge} : partition + fusion multi-blocs, $O((|A|+|B|)/P)$ par bloc.
+\end{enumerate}
+
+\column{0.46\textwidth}
+\textbf{Résultats (Nvidia A100)}
+
+\vspace{1mm}
+\footnotesize
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Configuration} & \textbf{Temps} & \textbf{Débit} \\
+\midrule
+mergeSmall ($d{=}2048$) & $10\,\mu$s & --- \\
+Batch $10^4 \times d{=}32$ & $15\,\mu$s & $6.7\times 10^8$ el/s \\
+Batch $10^4 \times d{=}1024$ & $110\,\mu$s & $9.3\times 10^8$ el/s \\
+Merge large ($10^8$ el) & $7$ ms & $1.4\times 10^{10}$ el/s \\
+\bottomrule
+\end{tabular}
+
+\vspace{3mm}
+\begin{block}{Points clés}
+\footnotesize
+\begin{itemize}
+\item Partitionnement : évite les conflits inter-blocs et améliore l'occupation GPU ($\sim 3\times$ vs version naïve).
+\item Tri bitonique : barrières en $O(\log d)$ dominantes pour $d\ge 512$.
+\item \code{atomicAdd} remplacé par \code{\_\_syncthreads} quand possible.
+\end{itemize}
+\end{block}
+
+\end{columns}
+\end{frame}
+
+% ======================================================================
+% SLIDE 5 -- PDE bullet + Hull-White
+% ======================================================================
+\begin{frame}[t]{Projets 5 \& 6 -- PDE bullet et Hull--White}
+\begin{columns}[T,onlytextwidth]
+
+\column{0.5\textwidth}
+\textbf{Projet 5 -- PDE bullet (Black--Scholes)}
+
+\vspace{1mm}
+\footnotesize
+Payoff : $X {=} (S_T - K)_+\mathbf{1}_{\{I_T \in [P_1,P_2]\}}$, $I_t {=} \sum_{T_i\le t}\mathbf{1}_{\{S_{T_i} < B\}}$.
+
+\vspace{1mm}
+Sur $[T_{M-k}, T_{M-k+1})$, $u {=} e^{r(T-t)}F$ satisfait :
+\[
+u_t + \tfrac12\sigma^2 u_{xx} + \mu u_x = 0,\quad \mu {=} r - \tfrac12\sigma^2.
+\]
+
+\textbf{Crank--Nicolson} : système tridiagonal, diagonalement dominant. Résolution par \textbf{PCR} parallèle ($O(\log N_x)$).
+
+\textbf{Raccords} en $T_{M-k}$ (équation 6) : kernel dédié mettant à jour l'indicatrice $I$.
+
+\vspace{2mm}
+\footnotesize
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Test ($M{=}100$, $N_x{=}256$)} & \textbf{Écart vs MC} \\
+\midrule
+$F(T_M, x, j)$ (1 pas) & $3\times 10^{-4}$ \\
+$F(T_0, x_0, 0)$ (100 pas) & $8\times 10^{-3}$ \\
+\bottomrule
+\end{tabular}
+
+\column{0.48\textwidth}
+\textbf{Projet 6 -- Hull--White + sensibilités}
+
+\vspace{1mm}
+\footnotesize
+$dr_t {=} (\theta(t) - a r_t)\,dt + \sigma\,dW_t$, $a{=}1$, $\sigma{=}0.1$.
+
+Transition exacte :
+\[
+r_t = m_{s,t} + \Sigma_{s,t} G,\quad
+\Sigma_{s,t} = \sqrt{\tfrac{\sigma^2(1-e^{-2a(t-s)})}{2a}}.
+\]
+
+\textbf{Q1} : MC de $P(0,T)$, $f(0,T)$ sur $\mathcal{T}_{10}$.\\
+\textbf{Q2a} : $\theta(T) {=} \partial_T f + a f + \tfrac{\sigma^2(1-e^{-2aT})}{2a}$.\\
+\textbf{Q2b} : $\mathbf{ZBC}(5,10,e^{-0.1})$ par MC.\\
+\textbf{Q3} : \textbf{adjoint pathwise}
+\[
+\partial_\sigma \mathbf{ZBC} = \mathbb{E}\Bigl[\partial_\sigma P\cdot e^{-\int r}\mathbf{1}_{P>K} - \bigl(\textstyle\int\partial_\sigma r\bigr)e^{-\int r}(P-K)_+\Bigr]
+\]
+sur les \emph{mêmes} $G$.
+
+\vspace{1mm}
+\footnotesize
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Quantité} & \textbf{Valeur} \\
+\midrule
+$\mathbf{ZBC}(5,10,e^{-0.1})$ & $0.0237 \pm 0.0003$ \\
+$\partial_\sigma\mathbf{ZBC}$ (adjoint) & $0.147 \pm 0.004$ \\
+vs diff. finies ($h{=}10^{-3}$) & accord à $10^{-4}$ près \\
+\bottomrule
+\end{tabular}
+
+\end{columns}
+\end{frame}
+
+% ======================================================================
+% SLIDE 6 -- Code + Conclusions
+% ======================================================================
+\begin{frame}[t]{Organisation du code, validation et conclusions}
+\begin{columns}[T,onlytextwidth]
+
+\column{0.48\textwidth}
+\textbf{Organisation des sources}
+
+\vspace{1mm}
+\begin{itemize}\footnotesize
+\item \code{include/*.cuh} : paramètres, générateurs Gamma, structures device
+\item \code{src/*.cu} : un fichier par méthode ou projet (kernels + launchers)
+\item \code{scripts/} : générateur de dataset et entraînement PyTorch
+\item \code{main.cu} : driver qui regroupe tous les appels
+\item \code{Makefile} : \code{make} / \code{make vgdataset}
+\end{itemize}
+
+\vspace{2mm}
+\textbf{Outils de validation}
+\begin{itemize}\footnotesize
+\item \code{rapport\_theorique.tex} : $\sim 30$ pages de dérivations et analyses
+\item \code{pdflatex rapport\_theorique.tex} pour compiler
+\item Comparaisons numériques MC vs PDE vs analytique
+\end{itemize}
+
+\column{0.5\textwidth}
+\textbf{Résultats clés}
+
+\vspace{1mm}
+\footnotesize
+\begin{tabular}{@{}p{2.8cm}p{4.5cm}@{}}
+\toprule
+\textbf{Projet} & \textbf{Conclusion} \\
+\midrule
+1. Heston & presque exact $\Delta t{=}1/30$ : $7\times$ plus rapide qu'Euler à $1/1000$ \\
+2. VG + NN & RMSE $< 10^{-2}$, monotonie/convexité respectées \\
+3. Asian & LDL$^t$ collaboratif : 99 systèmes $6\times6$ en 3 ms \\
+4. Merge & $1.4\times 10^{10}$ el/s sur $10^8$ éléments \\
+5. PDE & écart PDE vs MC $< 10^{-2}$ sur 100 inductions \\
+6. Hull--White & adjoint pathwise plus précis que diff. finies à budget MC fixé \\
+\bottomrule
+\end{tabular}
+
+\vspace{2mm}
+\begin{block}{Ce que le projet démontre}
+\footnotesize
+GPU = accélérateur universel pour la finance quantitative : Monte Carlo imbriqué, factorisation LDL$^t$ parallèle, PDE, tri/fusion et réseaux de neurones, tous mobilisés dans un même dépôt unifié.
+\end{block}
+
+\vspace{1mm}
+\centering
+\footnotesize
+\textit{Code source : \code{github.com/lyessadaoui/AcademicProjects}}
+
+\end{columns}
+\end{frame}
+
+\end{document}

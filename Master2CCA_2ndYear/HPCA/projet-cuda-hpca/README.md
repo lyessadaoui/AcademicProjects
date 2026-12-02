@@ -21,6 +21,7 @@ projet-cuda-hpca/
 ├── Makefile
 ├── main.cu
 ├── rapport_theorique.tex
+├── presentation.tex
 ├── include/
 │   ├── common.cuh
 │   ├── gamma.cuh
@@ -83,7 +84,10 @@ python scripts/train_nn.py
 
 Voir `rapport_theorique.tex` (compilable avec `pdflatex`).
 
+## Présentation
+Voir `presentation.tex` (6 slides, 8–10 min hors questions).
+
 ## Auteur
 
 Projet réalisé dans le cadre du module *HPCA (Advanced high performance computing algorithms and programming many core
-architectures)* par Mohamed Ben El Mostapha et Lyes Sadaoui
+architectures)* par Lyes SADAOUI
