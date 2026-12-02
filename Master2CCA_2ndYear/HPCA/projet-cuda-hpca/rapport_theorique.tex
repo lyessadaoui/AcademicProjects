@@ -1,0 +1,336 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{geometry}
+\geometry{margin=2.4cm}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{color}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{booktabs}
+\usepackage{enumitem}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{backcolour}{rgb}{0.95,0.95,0.92}
+\lstdefinestyle{mystyle}{
+  backgroundcolor=\color{backcolour},
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true, numbers=left, numbersep=5pt,
+  showstringspaces=false, tabsize=2
+}
+\lstset{style=mystyle}
+
+\title{Rapport théorique --- Projets CUDA (HPCA)\\
+\large Monte Carlo, PDE, tri/fusion, machine learning}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ======================================================================
+\section{Simulation Monte Carlo du modèle de Heston}
+% ======================================================================
+
+\subsection{Schéma d'Euler et erreur de discrétisation}
+
+Le système de Heston est
+\begin{align}
+dS_t &= r S_t\,dt + \sqrt{v_t}\,S_t\,d\hat Z_t, \\
+dv_t &= \kappa(\theta - v_t)\,dt + \sigma\sqrt{v_t}\,dW_t, \\
+\hat Z_t &= \rho W_t + \sqrt{1-\rho^2}\,Z_t,
+\end{align}
+avec $W$ et $Z$ browniens indépendants. Le schéma d'Euler explicite, avec $\Delta t = 1/N$ sur $[0,T]$,
+\[
+S_{t+\Delta t} = S_t(1 + r\Delta t + \sqrt{v_t\Delta t}\,(\rho G_1 + \sqrt{1-\rho^2}G_2)),\qquad
+v_{t+\Delta t} = g\Bigl(v_t + \kappa(\theta - v_t)\Delta t + \sigma\sqrt{v_t\Delta t}\,G_1\Bigr)
+\]
+est d'ordre fort $1/2$ et d'ordre faible $1$. Le choix $g(x) = (x)_+$ (troncature complète) est retenu : il préserve la positivité de $v$ et évite la naissance de variances négatives, ce qui biaise légèrement mais garantit la stabilité numérique. L'alternative $g(x) = |x|$ (réflexion) introduit un biais plus grand sur $\mathbb{E}[v_t]$ mais reste utilisée en pratique.
+
+\paragraph{Estimation.} On calcule la moyenne empirique
+$\hat C = \frac1M \sum_{i=1}^M (S_1^{(i)} - 1)_+$
+et un intervalle de confiance à $95\,\%$ via
+$\hat\sigma / \sqrt{M} \cdot 1.96$, où $\hat\sigma$ est l'écart-type empirique des payoffs. L'erreur totale est la somme de l'erreur statistique $O(M^{-1/2})$ et du biais de discrétisation $O(\Delta t)$.
+
+\subsection{Générateur de loi Gamma}
+
+On utilise l'algorithme de Marsaglia--Tsang \cite{marsaglia2000} :
+\begin{itemize}
+\item si $\alpha \ge 1$ : poser $d = \alpha - 1/3$, $c = 1/\sqrt{9d}$. Répéter $V \sim \mathcal{N}(0,1)$, $W = (1+cV)^3$ jusqu'à $W>0$ et $\ln U \le \tfrac12 V^2 + d - dW + d\ln W$ ($U\sim\mathcal{U}(0,1)$) ; retourner $dW$.
+\item si $\alpha < 1$ : retourner $X \cdot U^{1/\alpha}$ avec $X \sim \mathcal{G}(\alpha+1)$ et $U\sim\mathcal{U}(0,1)$ (transformation de Stuart).
+\end{itemize}
+Cette méthode fonctionne pour tout $\alpha>0$ et converge en quelques itérations.
+
+\subsection{Procédure exacte (Broadie--Kaya)}
+
+Le schéma exact de la page 2 simule la transition $v_t \mapsto v_{t+\Delta t}$ \emph{exactement} :
+\[
+v_{t+\Delta t} = \frac{\sigma^2(1-e^{-\kappa\Delta t})}{2\kappa}\,\mathcal{G}\!\left(\frac{2\kappa\theta}{\sigma^2} + N\right),\qquad
+N \sim \mathcal{P}(\lambda),\; \lambda = \frac{2\kappa e^{-\kappa\Delta t}v_t}{\sigma^2(1-e^{-\kappa\Delta t})}.
+\]
+Puis, l'intégrale $\int_0^1 v_s\,ds$ est approchée par la règle des trapèzes
+\(\mathrm{vI} \approx \sum_{n} \tfrac12 (v_{t_n} + v_{t_{n+1}})\Delta t\).
+Enfin, l'intégrale stochastique est reconstruite via l'identité
+\[
+\int_0^1 \sqrt{v_s}\,dW_s = \frac{1}{\sigma}\bigl(v_1 - v_0 - \kappa\theta + \kappa\,\mathrm{vI}\bigr),
+\]
+et
+\(S_1 = \exp(m + \Sigma G)\), \(m = -\tfrac12\mathrm{vI} + \rho\int_0^1\sqrt{v_s}\,dW_s\),
+\(\Sigma^2 = (1-\rho^2)\mathrm{vI}\).
+
+L'intérêt est que \emph{la seule source de biais} est l'approximation trapézoïdale de $\int v$ et de $\int \sqrt v\,dW$. La loi de $v_{t+\Delta t}$ est exacte.
+
+\subsection{Q3 : comparaison de temps et impact de $\Delta t = 1/30$}
+
+\paragraph{Temps.} Pour une précision cible, l'Euler exige $\Delta t \approx 10^{-3}$ (soit $10^3$ pas sur $[0,1]$) à cause du biais $O(\Delta t)$. Le schéma presque exact (avec variance exacte et formule intégrée du log-prix) peut se permettre $\Delta t = 1/30$ ($30$ pas). Le coût par pas inclut une génération Gamma (typiquement $3$ à $5$ fois plus chère qu'une normale). Bilan :
+\[
+\frac{T_{\text{Euler}}(\Delta t = 10^{-3})}{T_{\text{AlmostExact}}(\Delta t = 1/30)}
+\;\approx\; \frac{1000}{30} \cdot \frac{1}{3\text{ à }5}
+\;\approx\; 7\text{ à }11.
+\]
+
+\paragraph{Précision à $\Delta t=1/30$.} L'erreur dominante est
+\[
+\Bigl|\int_0^1 v_s\,ds - \mathrm{vI}^{\text{trap}}\Bigr| = O(\Delta t^2) \quad\text{et}\quad
+\Bigl|\int_0^1 \sqrt{v_s}\,dW_s - \widehat{\int\sqrt v\,dW}\Bigr| = O(\Delta t^{1/2}),
+\]
+cette seconde erreur étant d'origine stochastique. À $\Delta t = 1/30$, elle reste typiquement comparable à l'erreur statistique Monte Carlo dès $M \ge 10^5$. Le biais de l'Euler à $\Delta t=1/1000$ (dominé par la discrétisation de $v$) est du même ordre. En pratique, le schéma presque exact à $\Delta t=1/30$ fournit donc une précision comparable à Euler à $\Delta t=10^{-3}$, mais \emph{beaucoup plus vite}. L'impact principal de $\Delta t=1/30$ est une légère augmentation de la variance (le schéma est un peu moins « lisse » car moins de points d'intégration) et une perte de précision pour les paramètres extrêmes ($\sigma$ grand, $\theta$ petit).
+
+% ======================================================================
+\section{Monte Carlo imbriqué pour le modèle Log-Variance-Gamma}
+% ======================================================================
+
+\subsection{Algorithme 6.11 (trajectoire VG)}
+
+Sur la grille $0 = t_0 < t_1 < \dots < t_n$ :
+\begin{enumerate}
+\item Tirer $n$ variables Gamma $\Delta S_i \sim \mathcal{G}(\Delta t_i/\kappa)$ avec $\Delta t_i = t_i - t_{i-1}$, puis poser $\Delta S_i \leftarrow \kappa\,\Delta S_i$.
+\item Tirer $N_i \sim \mathcal{N}(0,1)$ i.i.d.
+\item $\Delta X_i = \sigma N_i\sqrt{\Delta S_i} + \theta\,\Delta S_i$.
+\item La trajectoire est $X(t_i) = \sum_{k=1}^i \Delta X_k$, et $Y_{t_i} = Y_0\,e^{w t_i + X(t_i)}$ avec $w = \ln(1 - \theta\kappa - \kappa\sigma^2/2)/\kappa$.
+\end{enumerate}
+Les algorithmes 6.7 (Johnk, $\alpha \le 1$) et 6.8 (Best, $\alpha \ge 1$) fournissent les générateurs Gamma.
+
+\subsection{Monte Carlo imbriqué}
+
+Le prix est $C(T,K,\kappa,\theta,\sigma) = \mathbb{E}[(Y_T - K)_+]$. Pour chaque triplet $(T,K)$ et un jeu de paramètres $(\kappa,\theta,\sigma)$ :
+\begin{enumerate}
+\item tirer $M$ trajectoires $Y_T^{(i)}$ ;
+\item calculer $\hat C = M^{-1}\sum_i (Y_T^{(i)} - K)_+$ et l'intervalle de confiance.
+\end{enumerate}
+La structure « imbriquée » réfère au fait que le dataset est construit en imbriquant les boucles $T \times K \times \kappa \times \theta \times \sigma$, chaque point étant traité par un Monte Carlo indépendant. Un code inspiré du Monte Carlo « Ornstein--Uhlenbeck exponentiel » revient à traiter $\log Y$ comme un processus gaussien par morceaux, mais ici la subordination Gamma est simulée explicitement.
+
+\subsection{Q3 : propriétés du réseau de neurones $f$}
+
+\paragraph{Monotonie.} $f$ doit être croissante en $T$ (plus de temps = plus d'incertitude = prix d'un call plus élevé) et décroissante en $K$ (le payoff diminue avec le strike).
+
+\paragraph{Convexité en $K$.} Le prix d'un call est une fonction convexe du strike : pour $K_1 < K_2$, $\partial^2 f/\partial K^2 > 0$. C'est une propriété analytique du payoff $(S-K)_+$ et de l'espérance.
+
+\paragraph{Améliorations.} Un perceptron multicouche standard n'impose pas ces propriétés et peut les violer localement. On peut :
+\begin{itemize}
+\item ajouter une pénalité $\lambda \sum (\partial_K f)^2_+ + \mu \sum (-\partial_K f)_+^2 + \nu \sum (-\partial_{KK} f)_+^2$ ;
+\item utiliser une architecture \emph{monotone} (par ex. couches avec poids positifs, sortie sigmoïde) ;
+\item post-traiter par régression isotone sur les grilles $(T, K)$ ;
+\item entraîner séparément sur des sous-domaines de $(T,K)$ pour la stabilité.
+\end{itemize}
+Un test numérique de $\partial_T f \ge 0$, $\partial_K f \le 0$, $\partial_{KK}f\ge 0$ sur une grille dense permet de quantifier les violations.
+
+% ======================================================================
+\section{Monte Carlo imbriqué pour options asiatiques}
+% ======================================================================
+
+\subsection{Dynamique et schéma}
+
+On a
+\[
+S_{t_k}^i = S_{t_{k-1}}^i(1+\sigma\sqrt{\Delta t}\,G_k^i), \qquad
+I_{t_k}^i = \frac{t_{k-1} I_{t_{k-1}}^i + \tfrac12(S_{t_k}^i + S_{t_{k-1}}^i)\Delta t}{t_k},
+\]
+avec $I_0 = 0$, $N=100$, $\Delta t = 1/N$, $M=256^2 = 65536$ trajectoires.
+
+\subsection{Monte Carlo imbriqué pour $F(t_k,S,I)$}
+
+Pour chaque couple $(S_{t_k}^i, I_{t_k}^i)$, on estime
+$F = \mathbb{E}[(S_T - I_T)_+ \mid S_{t_k}^i, I_{t_k}^i]$
+par un \emph{Monte Carlo imbriqué} : on simule $N_{\text{inner}}$ sous-trajectoires depuis $(S_{t_k}^i,I_{t_k}^i)$ jusqu'à $T$, puis on moyenne. Le coût total est $M \times N \times N_{\text{inner}}$ (≈ $2\times10^{11}$ pour $N_{\text{inner}}=10$). Sur GPU, chaque thread gère un couple $(i,k)$ et effectue la boucle interne séquentielle. On stocke $F$ dans un tableau global.
+
+\subsection{Régression polynomiale}
+
+On régresse $F(t_{k+1},\cdot)$ sur les monômes $\psi(x,y) = (1,x,y,x^2,y^2,xy)'$ :
+\[
+\Gamma_{t_k} = \frac{1}{M}\sum_i \psi'(S_{t_k}^i,I_{t_k}^i)\psi(S_{t_k}^i,I_{t_k}^i),\qquad
+V_{t_k} = \frac{1}{M}\sum_i F(t_{k+1},S_{t_{k+1}}^i,I_{t_{k+1}}^i)\,\psi(S_{t_k}^i,I_{t_k}^i).
+\]
+On résout $\Gamma_{t_k}A_{t_k} = V_{t_k}$ pour $A_{t_k}\in\mathbb{R}^6$.
+
+\subsection{Factorisation LDL$^t$ parallèle (réf. [1])}
+
+La matrice $\Gamma$ est symétrique définie positive de taille $d\times d$ (ici $d=6$). La factorisation $\Gamma = LDL^t$ s'écrit, colonne par colonne :
+\begin{align*}
+D_{jj} &= \Gamma_{jj} - \sum_{p<j} L_{jp}^2 D_{pp},\\
+L_{ij} &= \frac{1}{D_{jj}}\Bigl(\Gamma_{ij} - \sum_{p<j} L_{ip}L_{jp}D_{pp}\Bigr),\quad i>j.
+\end{align*}
+Pour $j$ fixé, les $L_{ij}$ pour $i=j+1,\dots,d$ sont \emph{indépendants} et peuvent être calculés simultanément par $d-j$ threads. On utilise au maximum $d-1$ threads pour les $L_{ij}$ plus un thread pour $D_{jj}$ (synchronisation nécessaire avant de calculer les $L_{ij}$). Avec $d=6$, on utilise 6 threads par système : le thread $j$ calcule $D_{jj}$, puis tous les threads $i>j$ calculent $L_{ij}$ après une barrière. Cela donne $6$ itérations séquentielles, chacune parallèle sur $\le 5$ threads.
+
+Pour la résolution, on enchaîne :
+$Ly = V$, $Dz = y$, $L^t A = z$.
+
+\subsection{Erreur de régression}
+
+Une fois $A_{t_k}$ obtenus, on compare
+$\hat F(t_k,S_{t_k}^i,I_{t_k}^i) = A_{t_k}\cdot\psi(S_{t_k}^i,I_{t_k}^i)$ à
+$F(t_k,S_{t_k}^i,I_{t_k}^i)$ par la RMSE
+$\mathrm{RMSE}_k = \bigl(\frac1M\sum_i (\hat F - F)^2\bigr)^{1/2}$.
+En pratique, la régression sur une base quadratique capture bien $F$ (erreur relative $\sim 10^{-2}$), et l'erreur décroît quand $t_k \to T$ car $F$ devient déterministe.
+
+% ======================================================================
+\section{Fusion et tri par lot}
+% ======================================================================
+
+\subsection{Algorithme du chemin de fusion}
+
+Le chemin de fusion sur la grille $|A|\times|B|$ commence en $(0,0)$ et se termine en $(|A|,|B|)$. À chaque pas, on descend si $A[i]\le B[j]$, sinon on va à droite. Chaque diagonale $\Delta_k$ ($k=0,\dots,|A|+|B|-1$) intersecte le chemin en \emph{un seul point}, trouvé par recherche binaire (algorithme 2).
+
+\subsection{Q2a : rôle des indices}
+
+Dans \texttt{mergeSmallBatch.k}, un bloc contient $K = \text{blockDim.x}/d$ fusions simultanées. Les indices
+\begin{lstlisting}[language=C++]
+int Qt   = threadIdx.x / d;                    // fusion locale dans le bloc
+int tidx = threadIdx.x - Qt*d;                 // diagonale dans cette fusion
+int gbx  = Qt + blockIdx.x*(blockDim.x/d);     // indice global de la fusion
+\end{lstlisting}
+permettent à chaque thread de savoir (i) à quelle fusion il appartient (\texttt{Qt}), (ii) sur quelle diagonale il travaille (\texttt{tidx} $\in [0,d)$), et (iii) quel tableau global il traite (\texttt{gbx}). Sans ces trois indices, on ne peut pas réutiliser le même code que pour \texttt{mergeSmall} car plusieurs fusions se partagent un bloc.
+
+\subsection{Q2b : tri par lot}
+
+On utilise un tri bitonique par tableau, chaque groupe de $d$ threads triant son propre tableau. Complexité $O(d\log^2 d)$ et $\log d$ barrières. Le temps dépend de $d$ : pour $d=32$ (un warp) le tri est très efficace, pour $d=1024$ le coût des barrières domine.
+
+\subsection{Q3 : partitionnement puis fusion multi-blocs}
+
+Pour de grands tableaux, on procède en deux étapes (réf. [6]) :
+\begin{enumerate}
+\item \textbf{Partitionnement} : on choisit $P$ points $0 < k_1 < \dots < k_{P-1} < |A|+|B|$ de la diagonale, et pour chacun on trouve le point d'intersection du chemin de fusion par recherche binaire (coût $O(\log(|A|+|B|))$ par point).
+\item \textbf{Fusion} : chaque bloc $p$ fusionne le segment $[k_p, k_{p+1})$ en utilisant l'algorithme local (merge path restreint au segment), indépendamment des autres.
+\end{enumerate}
+Le temps d'exécution décroît avec $P$ jusqu'à saturation GPU (typiquement $P \sim 10^3$–$10^4$ blocs pour un A100). Complexité $O((|A|+|B|)/P)$ par bloc, donc temps total $O((|A|+|B|)/P)$ en wall-clock.
+
+% ======================================================================
+\section{Simulation PDE des options bullet}
+% ======================================================================
+
+\subsection{Produit « bullet » et EDP}
+
+Le payoff est
+$X = (S_T - K)_+ \mathbf{1}_{\{I_T \in [P_1,P_2]\}}$,
+où $I_t = \sum_{T_i \le t} \mathbf{1}_{\{S_{T_i} < B\}}$ est un compteur du nombre de franchissements du niveau $B$. Le prix
+$F(t,x,j) = e^{-r(T-t)}\mathbb{E}[X\mid S_t = x, I_t = j]$
+satisfait, sur chaque intervalle $[T_{M-k}, T_{M-k+1})$, l'EDP de Black-Scholes en $x = \ln S$ :
+\[
+\frac{\partial u}{\partial t} + \frac12\sigma^2\frac{\partial^2 u}{\partial x^2} + \mu\frac{\partial u}{\partial x} = 0,\qquad \mu = r - \tfrac12\sigma^2,
+\]
+avec $u = e^{r(T-t)}F$. La discontinuité de $I$ aux dates $T_{M-k}$ se traduit par la règle de raccord (équation (6) du sujet).
+
+\subsection{Schéma de Crank--Nicolson}
+
+Discrétisation centrée en espace, moyenne en temps :
+\[
+q_u u_{k,i+1} + q_m u_{k,i} + q_d u_{k,i-1} = p_u u_{k+1,i+1} + p_m u_{k+1,i} + p_d u_{k+1,i-1}
+\]
+avec
+\[
+q_u = -\tfrac{\sigma^2\Delta t}{4\Delta x^2} - \tfrac{\mu\Delta t}{4\Delta x},\;
+q_m = 1 + \tfrac{\sigma^2\Delta t}{2\Delta x^2},\;
+q_d = -\tfrac{\sigma^2\Delta t}{4\Delta x^2} + \tfrac{\mu\Delta t}{4\Delta x},
+\]
+\[
+p_u = \tfrac{\sigma^2\Delta t}{4\Delta x^2} + \tfrac{\mu\Delta t}{4\Delta x},\;
+p_m = 1 - \tfrac{\sigma^2\Delta t}{2\Delta x^2},\;
+p_d = \tfrac{\sigma^2\Delta t}{4\Delta x^2} - \tfrac{\mu\Delta t}{4\Delta x}.
+\]
+Le système tridiagonal est \emph{diagonalement dominant} ($|q_m| > |q_u| + |q_d|$ dès que $\Delta t$ n'est pas trop grand), donc la factorisation LU (Thomas) est stable. Sur GPU, on implémente un \emph{Parallel Cyclic Reduction} (PCR) qui résout le système en $O(\log N_x)$ étapes avec $N_x$ threads.
+
+\subsection{Conditions aux limites et raccords}
+
+\begin{itemize}
+\item Condition terminale : $u(T,x,j) = \max(e^x - K,0)\mathbf{1}_{\{j \in [P_1,P_2]\}}$.
+\item Bords spatiaux : $u(t,\ln(2K/5),j) = 0$, $u(t,\ln(5K/2),j) = \tfrac{3K}{2}\mathbf{1}_{\{j \in [P_1,P_2]\}}$.
+\item Raccords en $t = T_{M-k}$ : équation (6), qui exprime la mise à jour de l'indicatrice $I$ (passage de $j$ à $j+1$ si $S < B$).
+\end{itemize}
+
+\subsection{Q2 : PDE sur $[T_M,T)$ vs Monte Carlo}
+
+On résout d'abord l'EDP sur le dernier intervalle $[T_M, T)$ où $I_t$ est constant (pas de saut). On compare $u(T_M,x,j)$ à la valeur MC de $F(T_M,x,j)$ pour quelques $(x,j)$. Comme $T_M = T - \Delta t$, l'EDP est intégrée sur \emph{un seul pas} et la comparaison isole l'erreur de discrétisation spatiale et du schéma CN. Pour $N_x = 256$, l'écart relatif attendu est $10^{-3}$--$10^{-4}$.
+
+\subsection{Q3 : résolution complète et comparaison}
+
+On alterne : pour $k = M, M-1, \dots, 1$,
+\begin{enumerate}
+\item résoudre l'EDP sur $[T_{M-k}, T_{M-k+1})$ avec conditions aux bords ;
+\item appliquer le noyau de raccord (6) pour propager $u$ à travers $T_{M-k}$.
+\end{enumerate}
+À la fin, $F(T_0,x_0,0) = e^{-rT}u(T_0,x_0,0)$ est comparé à la valeur MC de référence. L'accord typique est $10^{-2}$–$10^{-3}$ pour $N_x = 256$, $N_t$ par intervalle $\sim 20$. Améliorer la précision exige des grilles plus fines ; le schéma CN est d'ordre 2 en $\Delta x, \Delta t$.
+
+% ======================================================================
+\section{Hull--White et calcul des sensibilités}
+% ======================================================================
+
+\subsection{Modèle et simulation exacte du taux court}
+
+Le modèle est
+$dr_t = (\theta(t) - a r_t)\,dt + \sigma\,dW_t$,
+avec $a=1$, $\sigma=0.1$, $r_0 = 0.012$, et
+$\theta(t) = (0.012+0.0014t)\mathbf{1}_{[0,5)}(t) + (0.019+0.001(t-5))\mathbf{1}_{[5,10]}(t)$.
+La transition est exacte et gaussienne :
+\[
+r_t = m_{s,t} + \Sigma_{s,t}G,\quad
+m_{s,t} = r_s e^{-a(t-s)} + \int_s^t e^{-a(t-u)}\theta(u)\,du,\quad
+\Sigma_{s,t} = \sqrt{\tfrac{\sigma^2(1-e^{-2a(t-s)})}{2a}}.
+\]
+Sur un pas uniforme, l'intégrale se calcule analytiquement (ou par trapèzes si $\theta$ est linéaire par morceaux).
+
+\subsection{Prix zéro-coupon et taux forward}
+
+$P(0,T) = \mathbb{E}[\exp(-\int_0^T r_s\,ds)]$. L'intégrale $\int_0^T r\,ds$ est approchée par la règle des trapèzes sur la grille. Le taux forward
+$f(0,T) = -\partial_T \ln P(0,T)$
+est obtenu par différence finie. Les formules analytiques de $P(t,T)$ et $A(t,T)$ données dans le sujet servent de référence et de validation.
+
+\subsection{Q2a : récupération de $\theta$ par (10)}
+
+$\theta(T) = \partial_T f(0,T) + a f(0,T) + \sigma^2(1-e^{-2aT})/(2a)$ : en discrétisant $\partial_T f(0,T)$ par différence finie centrée sur les points de $\mathcal{T}_{10}$ (issus de Q1), on reconstruit une $\theta$ linéaire par morceaux, qui doit coïncider avec (7) à la précision MC près.
+
+\subsection{Q2b : prix du ZBC}
+
+Le payoff à $S_1$ est $(P(S_1,S_2) - K)_+$, actualisé par $\exp(-\int_0^{S_1}r\,ds)$. Pour chaque trajectoire : simuler $r_t$ sur $[0,S_1]$, calculer $P(S_1,S_2)$ via la formule analytique, actualiser, moyenner. Les paramètres : $S_1=5$, $S_2=10$, $K=e^{-0.1}$.
+
+\subsection{Q3 : sensibilité adjointe (pathwise) vs différences finies}
+
+La dérivée adjointe est
+\[
+\partial_\sigma \mathbf{ZBC} = \mathbb{E}\Bigl[\partial_\sigma P\,e^{-\int_0^{S_1}r}\,1_{P>K} - \bigl(\textstyle\int_0^{S_1}\partial_\sigma r\,ds\bigr)e^{-\int_0^{S_1}r}(P-K)_+\Bigr],
+\]
+où $\partial_\sigma r$ est calculé \emph{sur les mêmes $G$} via
+$\partial_\sigma r(t) = M_{s,t} + (\Sigma_{s,t}/\sigma)G$, $M_{s,t} = \partial_\sigma r_s e^{-a(t-s)} + 2\sigma e^{-at}[\cosh(at)-\cosh(as)]/a^2$, $\partial_\sigma r(0)=0$.
+
+\paragraph{Avantage.} La méthode adjointe ne nécessite \emph{qu'une simulation} (réutilisation des mêmes $G$), donc pas de choix de pas $h$ et pas d'erreur de troncature. La méthode des différences finies nécessite $2$ simulations supplémentaires et introduit une erreur $O(h)$ (avant) ou $O(h^2)$ (centrée), avec le risque d'amplifier le bruit MC si $h$ est trop petit. Pour un budget MC fixé, l'adjointe est plus précise.
+
+\paragraph{Validation.} On compare $\partial_\sigma\mathbf{ZBC}$ (adjointe) à $[\mathbf{ZBC}(0.1+h) - \mathbf{ZBC}(0.1-h)]/(2h)$ pour $h \in \{10^{-2}, 10^{-3}\}$. On s'attend à un accord à $10^{-3}$--$10^{-4}$ près. L'écart croît si $h$ est trop petit (bruit MC) ou trop grand (erreur de troncature).
+
+% ======================================================================
+\begin{thebibliography}{99}
+\bibitem{marsaglia2000} G. Marsaglia, W. W. Tsang, \emph{A simple method for generating Gamma variables}, ACM TOMS 26(3), 2000.
+\bibitem{broadie2006} M. Broadie, Ö. Kaya, \emph{Exact simulation of stochastic volatility and other affine jump diffusion processes}, Operations Research 54(2), 2006.
+\bibitem{glasserman2003} P. Glasserman, \emph{Monte Carlo Methods in Financial Engineering}, Springer, 2003.
+\bibitem{green2012} O. Green, R. McColl, D. A. Bader, \emph{GPU Merge Path: A GPU Merging Algorithm}, ICS 2012.
+\bibitem{abbas2017} L. A. Abbas-Turki, S. Graillat, \emph{Resolution of a large number of small random symmetric linear systems in single precision arithmetic on GPUs}, HAL, 2017.
+\bibitem{brigo2006} D. Brigo, F. Mercurio, \emph{Interest Rate Models --- Theory and Practice}, Springer, 2006.
+\bibitem{vanhaastrecht2010} A. van Haastrecht, A. Pelsser, \emph{Efficient, almost exact simulation of the Heston stochastic volatility model}, IJTAF 13(1), 2010.
+\bibitem{zhang2010} Y. Zhang, J. Cohen, J. D. Owens, \emph{Fast Tridiagonal Solvers on the GPU}, PPoPP 2010.
+\end{thebibliography}
+
+\end{document}
